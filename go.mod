@@ -1,6 +1,6 @@
 module github.com/kahnwong/weather-api
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/gofiber/fiber/v3 v3.6.1
