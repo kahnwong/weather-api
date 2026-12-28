@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,11 +34,18 @@ var (
 	Timezone  string
 )
 
-type WeatherResponse struct {
+type ForecastHour struct {
+	Time        string  `json:"time"`
 	Description string  `json:"description"`
 	Temperature float64 `json:"temperature"`
-	RainStart   *string `json:"rain_start"`
-	RainStop    *string `json:"rain_stop"`
+}
+
+type WeatherResponse struct {
+	Forecast    [6]ForecastHour `json:"forecast"`
+	Description string          `json:"description"`
+	Temperature float64         `json:"temperature"`
+	RainStart   *string         `json:"rain_start"`
+	RainStop    *string         `json:"rain_stop"`
 }
 
 type openMeteoResponse struct {
@@ -46,9 +54,11 @@ type openMeteoResponse struct {
 		WeatherCode *int     `json:"weather_code"`
 	} `json:"current"`
 	Hourly struct {
-		Time                     []int64   `json:"time"`
-		Rain                     []float64 `json:"rain"`
-		PrecipitationProbability []int     `json:"precipitation_probability"`
+		Temperature              []*float64 `json:"temperature_2m"`
+		WeatherCode              []*int     `json:"weather_code"`
+		Time                     []int64    `json:"time"`
+		Rain                     []float64  `json:"rain"`
+		PrecipitationProbability []int      `json:"precipitation_probability"`
 	} `json:"hourly"`
 }
 
@@ -88,7 +98,7 @@ func fetchOpenMeteoForecast(ctx context.Context, client *http.Client, endpoint s
 	query.Set("longitude", strconv.FormatFloat(longitude, 'f', -1, 64))
 	query.Set("models", "ecmwf_ifs")
 	query.Set("current", "temperature_2m,weather_code")
-	query.Set("hourly", "rain,precipitation_probability")
+	query.Set("hourly", "rain,precipitation_probability,temperature_2m,weather_code")
 	query.Set("forecast_hours", "24")
 	query.Set("timeformat", "unixtime")
 	query.Set("timezone", Timezone)
@@ -119,14 +129,32 @@ func fetchOpenMeteoForecast(ctx context.Context, client *http.Client, endpoint s
 	if min(len(forecast.Hourly.Time), len(forecast.Hourly.Rain), len(forecast.Hourly.PrecipitationProbability)) == 0 {
 		return WeatherResponse{}, fmt.Errorf("Open-Meteo response is missing hourly rain forecast")
 	}
-	rainStart, rainStop := rainTimes(time.Now().In(location), forecast.Hourly.Time, forecast.Hourly.Rain, forecast.Hourly.PrecipitationProbability)
+	now := time.Now().In(location)
+	hourly := forecast.Hourly
+	rainStart, rainStop := rainTimes(now, hourly.Time, hourly.Rain, hourly.PrecipitationProbability)
 
-	return WeatherResponse{
+	result := WeatherResponse{
 		Description: weatherDescription(*forecast.Current.WeatherCode),
 		Temperature: *forecast.Current.Temperature,
 		RainStart:   rainStart,
 		RainStop:    rainStop,
-	}, nil
+	}
+	start := slices.IndexFunc(hourly.Time, func(ts int64) bool { return ts > now.Unix() })
+	if start < 0 || min(len(hourly.Time), len(hourly.Temperature), len(hourly.WeatherCode)) < start+len(result.Forecast) {
+		return WeatherResponse{}, fmt.Errorf("Open-Meteo response has insufficient forecast hours")
+	}
+	for offset := range result.Forecast {
+		j := start + offset
+		if hourly.Temperature[j] == nil || hourly.WeatherCode[j] == nil {
+			return WeatherResponse{}, fmt.Errorf("Open-Meteo response is missing hourly conditions")
+		}
+		result.Forecast[offset] = ForecastHour{
+			Time:        fmt.Sprintf("+%dH", offset+1),
+			Description: weatherDescription(*hourly.WeatherCode[j]),
+			Temperature: *hourly.Temperature[j],
+		}
+	}
+	return result, nil
 }
 
 func findWeatherRainWindow(now time.Time, times []int64, rain []float64, probabilities []int) (weatherRainWindow, bool) {

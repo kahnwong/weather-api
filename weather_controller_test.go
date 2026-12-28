@@ -19,13 +19,19 @@ func TestWeatherGetControllerUsesECMWFIFSAndPreservesResponse(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedQuery = r.URL.Query()
 		w.Header().Set("Content-Type", "application/json")
-		now := time.Now()
+		start := time.Now().Add(-30 * time.Minute)
+		var times [8]int64
+		for i := range times {
+			times[i] = start.Add(time.Duration(i) * time.Hour).Unix()
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"current": map[string]any{"temperature_2m": 32.8, "weather_code": 2},
 			"hourly": map[string]any{
-				"time":                      []int64{now.Add(30 * time.Minute).Unix(), now.Add(90 * time.Minute).Unix(), now.Add(150 * time.Minute).Unix()},
-				"rain":                      []float64{15, 1.1, 0.2},
-				"precipitation_probability": []int{60, 70, 80},
+				"time":                      times,
+				"temperature_2m":            []float64{33, 32.5, 32, 31, 30, 29, 28, 27},
+				"weather_code":              []int{2, 0, 1, 3, 61, 63, 65, 95},
+				"rain":                      []float64{0, 15, 1.1, 0.2},
+				"precipitation_probability": []int{0, 60, 70, 80},
 			},
 		})
 	}))
@@ -62,7 +68,7 @@ func TestWeatherGetControllerUsesECMWFIFSAndPreservesResponse(t *testing.T) {
 		"longitude":      "103.8198",
 		"models":         "ecmwf_ifs",
 		"current":        "temperature_2m,weather_code",
-		"hourly":         "rain,precipitation_probability",
+		"hourly":         "rain,precipitation_probability,temperature_2m,weather_code",
 		"forecast_hours": "24",
 		"timeformat":     "unixtime",
 		"timezone":       Timezone,
@@ -79,6 +85,10 @@ func TestWeatherGetControllerUsesECMWFIFSAndPreservesResponse(t *testing.T) {
 	}
 	rainStart, rainStop := "now", "+2H"
 	want := WeatherResponse{
+		Forecast: [6]ForecastHour{
+			{"+1H", "Clear Sky", 32.5}, {"+2H", "Mainly Clear", 32}, {"+3H", "Overcast", 31},
+			{"+4H", "Light Rain", 30}, {"+5H", "Moderate Rain", 29}, {"+6H", "Heavy Rain", 28},
+		},
 		Description: "Partly Cloudy",
 		Temperature: 32.8,
 		RainStart:   &rainStart,
@@ -92,13 +102,16 @@ func TestWeatherGetControllerUsesECMWFIFSAndPreservesResponse(t *testing.T) {
 	if err := json.Unmarshal(body, &fields); err != nil {
 		t.Fatalf("decode response fields: %v", err)
 	}
-	for _, key := range []string{"description", "temperature", "rain_start", "rain_stop"} {
+	for _, key := range []string{"description", "temperature", "rain_start", "rain_stop", "forecast"} {
 		if _, ok := fields[key]; !ok {
 			t.Errorf("response is missing field %q", key)
 		}
 	}
-	if len(fields) != 4 {
-		t.Errorf("response has %d fields, want 4", len(fields))
+	if len(fields) != 5 {
+		t.Errorf("response has %d fields, want 5", len(fields))
+	}
+	if hours, ok := fields["forecast"].([]any); !ok || len(hours) != 6 {
+		t.Errorf("expected six forecast hours, got %v", fields["forecast"])
 	}
 }
 
